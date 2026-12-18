@@ -5,8 +5,18 @@ const requestKeys = ["agent", "approval_channel", "args", "args_digest", "create
     "host_id", "nonce", "note", "operation", "request_id", "revision", "run_id", "script_sha256",
     "test_id", "version"];
 const enrollmentKeys = ["alg", "credential_id", "enrolled_at", "origin", "rp_id", "version", "x", "y"];
-const revision = "b46e00d5aa649ed15a9af155173b16c66b3a242b";
-const scriptHash = "b8582081d634d0afde291701afe41426ae604b389f0e3399fc2fe5e716f8a92c";
+// The ONLY routines this page signs, each with its reviewed revision, script hash and exact arguments.
+const routines = Object.freeze({
+    "disposable-echo": Object.freeze({ revision: "b46e00d5aa649ed15a9af155173b16c66b3a242b",
+        scriptHash: "b8582081d634d0afde291701afe41426ae604b389f0e3399fc2fe5e716f8a92c",
+        args: Object.freeze({ Message: "Standalone approval proof", Mode: "pass" }) }),
+    "skillui-gate": Object.freeze({ revision: "275b0715cd455a920d06caaeeca6eeefc045efca",
+        scriptHash: "0b5acb57a0f184500628cea1de7cdce402ce27033029fc67efc8ce5ad0052454",
+        args: Object.freeze({}) }),
+    "phone-probe": Object.freeze({ revision: "0039732a21de5598f5143e728ec1308157524261",
+        scriptHash: "9299d591e6e283b36e0ce82a5a4b3954fcad3d1ba5350c2e0eb91622ae6ab572",
+        args: Object.freeze({}) }),
+});
 
 function requireValue(ok, message) {
     if (!ok) throw new Error(message);
@@ -58,16 +68,19 @@ export async function inspectRequest(raw, now = Math.floor(Date.now() / 1000)) {
         "Use the exact canonical request file (printable ASCII, at most 4096 bytes).");
     const text = decoder.decode(raw);
     const request = JSON.parse(text);
-    requireValue(exactKeys(request, requestKeys) && exactKeys(request.args, ["Message", "Mode"]),
-        "Unrecognized request fields.");
+    const routine = request && typeof request.test_id === "string" &&
+        Object.prototype.hasOwnProperty.call(routines, request.test_id) ? routines[request.test_id] : null;
+    requireValue(routine, "This page approves only the pinned reviewed routines.");
+    const argKeys = Object.keys(routine.args).sort();
+    requireValue(exactKeys(request, requestKeys) && exactKeys(request.args, argKeys), "Unrecognized request fields.");
     const ordered = Object.fromEntries(requestKeys.map(key => [key, request[key]]));
-    ordered.args = { Message: request.args.Message, Mode: request.args.Mode };
+    ordered.args = Object.fromEntries(argKeys.map(key => [key, request.args[key]]));
     requireValue(JSON.stringify(ordered) === text, "Request bytes are not canonical.");
     requireValue(request.version === 1 && request.operation === "windows_test" &&
-        request.approval_channel === "webauthn_v1" && request.test_id === "disposable-echo" &&
-        ["codex", "claude"].includes(request.agent) && request.args.Mode === "pass" && request.revision === revision &&
-        request.script_sha256 === scriptHash && request.args.Message === "Standalone approval proof",
-        "This page approves only the pinned standalone disposable pass test.");
+        request.approval_channel === "webauthn_v1" && ["codex", "claude"].includes(request.agent) &&
+        request.revision === routine.revision && request.script_sha256 === routine.scriptHash &&
+        argKeys.every(key => request.args[key] === routine.args[key]),
+        "This page approves only the pinned reviewed routines.");
     requireValue(fullMatch(/^WT-SA-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}/, request.request_id) &&
         fullMatch(/^WTR-[0-9a-f]{24}/, request.run_id) && fullMatch(/^[0-9a-f]{32}/, request.nonce) &&
         fullMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/, request.host_id) &&
